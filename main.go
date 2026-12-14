@@ -1,16 +1,26 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/joho/godotenv"
+	"github.com/laurentiu-m/chirpy/internal/database"
+	_ "github.com/lib/pq"
 )
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	db             *database.Queries
+	platform       string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -42,7 +52,22 @@ func respondWithError(w http.ResponseWriter, code int, msg string) {
 }
 
 func main() {
-	apiCfg := apiConfig{}
+	godotenv.Load()
+
+	dbURL := os.Getenv("DB_URL")
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	dbQueries := database.New(db)
+
+	platform := os.Getenv("PLATFORM")
+
+	apiCfg := apiConfig{
+		db:       dbQueries,
+		platform: platform,
+	}
 
 	mux := http.NewServeMux()
 
@@ -74,6 +99,19 @@ func main() {
 	})
 
 	mux.HandleFunc("POST /admin/reset", func(w http.ResponseWriter, r *http.Request) {
+		if apiCfg.platform != "dev" {
+			respondWithError(w, http.StatusForbidden, "403 Forbidden")
+			return
+		}
+
+		ctx := r.Context()
+
+		err := apiCfg.db.DeleteUsers(ctx)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "500 Internal Server Error")
+			return
+		}
+
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		apiCfg.fileserverHits.Store(0)
@@ -120,6 +158,44 @@ func main() {
 
 		respondWithJSON(w, http.StatusOK, returnVals{
 			CleanedBody: cleaned,
+		})
+	})
+
+	mux.HandleFunc("POST /api/users", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		type parameters struct {
+			Email string `json:"email"`
+		}
+
+		decoder := json.NewDecoder(r.Body)
+		params := parameters{}
+		err := decoder.Decode(&params)
+		if err != nil {
+			log.Printf("Error decoding parameters: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
+		}
+
+		user, err := apiCfg.db.CreateUser(ctx, params.Email)
+		if err != nil {
+			log.Printf("Error creating a user: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
+		}
+
+		type User struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Email     string    `json:"email"`
+		}
+
+		respondWithJSON(w, http.StatusCreated, User{
+			ID:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email,
 		})
 	})
 
