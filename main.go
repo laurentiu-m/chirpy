@@ -215,6 +215,39 @@ func main() {
 		})
 	})
 
+	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		dbChirps, err := apiCfg.db.GetChirps(ctx)
+		if err != nil {
+			log.Printf("Error getting all chirps: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
+		}
+
+		type returnChirps struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserId    uuid.UUID `json:"user_id"`
+		}
+
+		chirps := []returnChirps{}
+
+		for _, dbChirp := range dbChirps {
+			chirps = append(chirps, returnChirps{
+				ID:        dbChirp.ID,
+				CreatedAt: dbChirp.CreatedAt,
+				UpdatedAt: dbChirp.UpdatedAt,
+				Body:      dbChirp.Body,
+				UserId:    dbChirp.UserID,
+			})
+		}
+
+		respondWithJSON(w, http.StatusOK, chirps)
+	})
+
 	srv := &http.Server{
 		Addr:    ":8080",
 		Handler: mux,
