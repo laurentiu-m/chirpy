@@ -117,50 +117,6 @@ func main() {
 		apiCfg.fileserverHits.Store(0)
 	})
 
-	mux.HandleFunc("POST /api/validate_chirp", func(w http.ResponseWriter, r *http.Request) {
-		type parameters struct {
-			Body string `json:"body"`
-		}
-
-		profane := map[string]bool{
-			"kerfuffle": true,
-			"sharbert":  true,
-			"fornax":    true,
-		}
-
-		decoder := json.NewDecoder(r.Body)
-		params := parameters{}
-		err := decoder.Decode(&params)
-		if err != nil {
-			log.Printf("Error decoding parameters: %s", err)
-			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
-			return
-		}
-
-		if len(params.Body) > 140 {
-			respondWithError(w, http.StatusBadRequest, "Chirp is too long")
-			return
-		}
-
-		words := strings.Split(params.Body, " ")
-
-		for i, word := range words {
-			if profane[strings.ToLower(word)] {
-				words[i] = "****"
-			}
-		}
-
-		cleaned := strings.Join(words, " ")
-
-		type returnVals struct {
-			CleanedBody string `json:"cleaned_body"`
-		}
-
-		respondWithJSON(w, http.StatusOK, returnVals{
-			CleanedBody: cleaned,
-		})
-	})
-
 	mux.HandleFunc("POST /api/users", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
@@ -196,6 +152,66 @@ func main() {
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
 			Email:     user.Email,
+		})
+	})
+
+	mux.HandleFunc("POST /api/chirps", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		type parameters struct {
+			Body   string    `json:"body"`
+			UserId uuid.UUID `json:"user_id"`
+		}
+
+		profane := map[string]bool{
+			"kerfuffle": true,
+			"sharbert":  true,
+			"fornax":    true,
+		}
+
+		decoder := json.NewDecoder(r.Body)
+		params := parameters{}
+		err := decoder.Decode(&params)
+		if err != nil {
+			log.Printf("Error decoding parameters: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
+		}
+
+		if len(params.Body) > 140 {
+			respondWithError(w, http.StatusBadRequest, "Chirp is too long")
+			return
+		}
+
+		words := strings.Split(params.Body, " ")
+
+		for i, word := range words {
+			if profane[strings.ToLower(word)] {
+				words[i] = "****"
+			}
+		}
+
+		cleanedBody := strings.Join(words, " ")
+
+		chirp, err := apiCfg.db.CreateChirp(ctx, database.CreateChirpParams{
+			Body:   cleanedBody,
+			UserID: params.UserId,
+		})
+
+		type returnChirp struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserId    uuid.UUID `json:"user_id"`
+		}
+
+		respondWithJSON(w, http.StatusCreated, returnChirp{
+			ID:        chirp.ID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
 		})
 	})
 
