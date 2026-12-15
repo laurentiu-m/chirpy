@@ -248,6 +248,41 @@ func main() {
 		respondWithJSON(w, http.StatusOK, chirps)
 	})
 
+	mux.HandleFunc("GET /api/chirps/{chirpID}", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		chirpIDString := r.PathValue("chirpID")
+
+		chirpID, err := uuid.Parse(chirpIDString)
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid chirp ID")
+			return
+		}
+
+		chirp, err := apiCfg.db.GetChirp(ctx, chirpID)
+		if err != nil {
+			log.Printf("Error getting the chirp: %s", err)
+			respondWithError(w, http.StatusNotFound, "Something went wrong")
+			return
+		}
+
+		type returnChirp struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Body      string    `json:"body"`
+			UserId    uuid.UUID `json:"user_id"`
+		}
+
+		respondWithJSON(w, http.StatusOK, returnChirp{
+			ID:        chirp.ID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
+		})
+	})
+
 	srv := &http.Server{
 		Addr:    ":8080",
 		Handler: mux,
