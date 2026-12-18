@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
+	"github.com/laurentiu-m/chirpy/internal/auth"
 	"github.com/laurentiu-m/chirpy/internal/database"
 	_ "github.com/lib/pq"
 )
@@ -121,7 +122,8 @@ func main() {
 		ctx := r.Context()
 
 		type parameters struct {
-			Email string `json:"email"`
+			Password string `json:"password"`
+			Email    string `json:"email"`
 		}
 
 		decoder := json.NewDecoder(r.Body)
@@ -133,7 +135,16 @@ func main() {
 			return
 		}
 
-		user, err := apiCfg.db.CreateUser(ctx, params.Email)
+		hashedPassword, err := auth.HashPassword(params.Password)
+		if err != nil {
+			log.Printf("Error hashing the password: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+		}
+
+		user, err := apiCfg.db.CreateUser(ctx, database.CreateUserParams{
+			Email:          params.Email,
+			HashedPassword: hashedPassword,
+		})
 		if err != nil {
 			log.Printf("Error creating a user: %s", err)
 			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
@@ -148,6 +159,54 @@ func main() {
 		}
 
 		respondWithJSON(w, http.StatusCreated, User{
+			ID:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email,
+		})
+	})
+
+	mux.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		type parameters struct {
+			Password string `json:"password"`
+			Email    string `json:"email"`
+		}
+
+		decoder := json.NewDecoder(r.Body)
+		params := parameters{}
+		err := decoder.Decode(&params)
+		if err != nil {
+			log.Printf("Error decoding parameters: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
+		}
+
+		user, err := apiCfg.db.GetUser(ctx, params.Email)
+		if err != nil {
+			log.Printf("Error getting the user by email: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+		}
+
+		passwordMatch, err := auth.CheckPasswordHash(params.Password, user.HashedPassword)
+		if err != nil {
+			log.Printf("Error hashing the password: %s", err)
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+		}
+
+		if !passwordMatch {
+			respondWithError(w, http.StatusUnauthorized, "Incorrect email or password")
+		}
+
+		type User struct {
+			ID        uuid.UUID `json:"id"`
+			CreatedAt time.Time `json:"created_at"`
+			UpdatedAt time.Time `json:"updated_at"`
+			Email     string    `json:"email"`
+		}
+
+		respondWithJSON(w, http.StatusOK, User{
 			ID:        user.ID,
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
