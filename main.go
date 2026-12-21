@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -440,6 +441,10 @@ func main() {
 		ctx := r.Context()
 
 		authorIDString := r.URL.Query().Get("author_id")
+		sortDirection := r.URL.Query().Get("sort")
+		if sortDirection != "desc" {
+			sortDirection = "asc"
+		}
 
 		var dbChirps []database.Chirp
 		var err error
@@ -478,6 +483,13 @@ func main() {
 				UserId:    dbChirp.UserID,
 			})
 		}
+
+		sort.Slice(chirps, func(i, j int) bool {
+			if sortDirection == "desc" {
+				return chirps[i].CreatedAt.After(chirps[j].CreatedAt)
+			}
+			return chirps[i].CreatedAt.Before(chirps[j].CreatedAt)
+		})
 
 		respondWithJSON(w, http.StatusOK, chirps)
 	})
