@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -155,17 +156,21 @@ func main() {
 		}
 
 		type User struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
+			ID           uuid.UUID `json:"id"`
+			CreatedAt    time.Time `json:"created_at"`
+			UpdatedAt    time.Time `json:"updated_at"`
+			Email        string    `json:"email"`
+			Token        string    `json:"token,omitempty"`
+			RefreshToken string    `json:"refresh_token,omitempty"`
+			IsChirpyRed  bool      `json:"is_chirpy_red"`
 		}
 
 		respondWithJSON(w, http.StatusCreated, User{
-			ID:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email,
+			ID:          user.ID,
+			CreatedAt:   user.CreatedAt,
+			UpdatedAt:   user.UpdatedAt,
+			Email:       user.Email,
+			IsChirpyRed: user.IsChirpyRed,
 		})
 	})
 
@@ -212,19 +217,23 @@ func main() {
 			respondWithError(w, http.StatusInternalServerError, "Couldn't update user")
 			return
 		}
-
 		type User struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
+			ID           uuid.UUID `json:"id"`
+			CreatedAt    time.Time `json:"created_at"`
+			UpdatedAt    time.Time `json:"updated_at"`
+			Email        string    `json:"email"`
+			Token        string    `json:"token,omitempty"`
+			RefreshToken string    `json:"refresh_token,omitempty"`
+			IsChirpyRed  bool      `json:"is_chirpy_red"`
 		}
 
 		respondWithJSON(w, http.StatusOK, User{
-			ID:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email,
+			ID:          user.ID,
+			CreatedAt:   user.CreatedAt,
+			UpdatedAt:   user.UpdatedAt,
+			Email:       user.Email,
+			Token:       token,
+			IsChirpyRed: user.IsChirpyRed,
 		})
 	})
 
@@ -286,8 +295,9 @@ func main() {
 			CreatedAt    time.Time `json:"created_at"`
 			UpdatedAt    time.Time `json:"updated_at"`
 			Email        string    `json:"email"`
-			Token        string    `json:"token"`
-			RefreshToken string    `json:"refresh_token"`
+			Token        string    `json:"token,omitempty"`
+			RefreshToken string    `json:"refresh_token,omitempty"`
+			IsChirpyRed  bool      `json:"is_chirpy_red"`
 		}
 
 		respondWithJSON(w, http.StatusOK, User{
@@ -297,6 +307,7 @@ func main() {
 			Email:        user.Email,
 			Token:        accessToken,
 			RefreshToken: refreshToken,
+			IsChirpyRed:  user.IsChirpyRed,
 		})
 	})
 
@@ -526,6 +537,42 @@ func main() {
 			Body:      chirp.Body,
 			UserId:    chirp.UserID,
 		})
+	})
+
+	mux.HandleFunc("POST /api/polka/webhooks", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		type parameters struct {
+			Event string `json:"event"`
+			Data  struct {
+				UserID uuid.UUID `json:"user_id"`
+			} `json:"data"`
+		}
+
+		decoder := json.NewDecoder(r.Body)
+		params := parameters{}
+		err := decoder.Decode(&params)
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Couldn't decode parameters")
+			return
+		}
+
+		if params.Event != "user.upgraded" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		_, err = apiCfg.db.UpgradeToChirpyRed(ctx, params.Data.UserID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				respondWithError(w, http.StatusNotFound, "Couldn't find user")
+				return
+			}
+			respondWithError(w, http.StatusInternalServerError, "Couldn't update user")
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	srv := &http.Server{
