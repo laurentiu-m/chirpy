@@ -452,6 +452,47 @@ func main() {
 		respondWithJSON(w, http.StatusOK, chirps)
 	})
 
+	mux.HandleFunc("DELETE /api/chirps/{chirpID}", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		chirpIDString := r.PathValue("chirpID")
+		chirpID, err := uuid.Parse(chirpIDString)
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Invalid chirp ID")
+			return
+		}
+		token, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT")
+			return
+		}
+
+		userID, err := auth.ValidateJWT(token, apiCfg.jwtSecret)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "Couldn't validate JWT")
+			return
+		}
+
+		chirp, err := apiCfg.db.GetChirp(ctx, chirpID)
+		if err != nil {
+			respondWithError(w, http.StatusNotFound, "Couldn't get chirp")
+			return
+		}
+
+		if chirp.UserID != userID {
+			respondWithError(w, http.StatusForbidden, "You can't delete this chirp")
+			return
+		}
+
+		err = apiCfg.db.DeleteChirp(ctx, chirpID)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Couldn't delete chirp")
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	mux.HandleFunc("GET /api/chirps/{chirpID}", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
