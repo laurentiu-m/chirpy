@@ -439,14 +439,28 @@ func main() {
 	mux.HandleFunc("GET /api/chirps", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		dbChirps, err := apiCfg.db.GetChirps(ctx)
+		authorIDString := r.URL.Query().Get("author_id")
+
+		var dbChirps []database.Chirp
+		var err error
+
+		if authorIDString != "" {
+			authorID, parseErr := uuid.Parse(authorIDString)
+			if parseErr != nil {
+				respondWithError(w, http.StatusBadRequest, "Invalid author ID")
+				return
+			}
+			dbChirps, err = apiCfg.db.GetChirpsByAuthor(ctx, authorID)
+		} else {
+			dbChirps, err = apiCfg.db.GetChirps(ctx)
+		}
+
 		if err != nil {
-			log.Printf("Error getting all chirps: %s", err)
-			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			respondWithError(w, http.StatusInternalServerError, "Couldn't retrieve chirps")
 			return
 		}
 
-		type returnChirps struct {
+		type returnChirp struct {
 			ID        uuid.UUID `json:"id"`
 			CreatedAt time.Time `json:"created_at"`
 			UpdatedAt time.Time `json:"updated_at"`
@@ -454,10 +468,9 @@ func main() {
 			UserId    uuid.UUID `json:"user_id"`
 		}
 
-		chirps := []returnChirps{}
-
+		chirps := []returnChirp{}
 		for _, dbChirp := range dbChirps {
-			chirps = append(chirps, returnChirps{
+			chirps = append(chirps, returnChirp{
 				ID:        dbChirp.ID,
 				CreatedAt: dbChirp.CreatedAt,
 				UpdatedAt: dbChirp.UpdatedAt,
