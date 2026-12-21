@@ -173,9 +173,8 @@ func main() {
 		ctx := r.Context()
 
 		type parameters struct {
-			Password         string `json:"password"`
-			Email            string `json:"email"`
-			ExpiresInSeconds int    `json:"expires_in_seconds"`
+			Password string `json:"password"`
+			Email    string `json:"email"`
 		}
 
 		decoder := json.NewDecoder(r.Body)
@@ -185,12 +184,6 @@ func main() {
 			log.Printf("Error decoding parameters: %s", err)
 			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
 			return
-		}
-
-		expTime := params.ExpiresInSeconds
-
-		if expTime <= 0 || expTime > 3600 {
-			expTime = 3600
 		}
 
 		user, err := apiCfg.db.GetUser(ctx, params.Email)
@@ -212,27 +205,88 @@ func main() {
 			return
 		}
 
-		token, err := auth.MakeJWT(user.ID, apiCfg.jwtSecret, time.Duration(expTime)*time.Second)
+		accessToken, err := auth.MakeJWT(user.ID, apiCfg.jwtSecret, time.Hour)
 		if err != nil {
-			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			respondWithError(w, http.StatusInternalServerError, "Couldn't create access JWT")
+			return
+		}
+
+		refreshToken := auth.MakeRefreshToken()
+		_, err = apiCfg.db.CreateRefreshToken(ctx, database.CreateRefreshTokenParams{
+			Token:     refreshToken,
+			UserID:    user.ID,
+			ExpiresAt: time.Now().UTC().Add(time.Hour * 24 * 60),
+		})
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Couldn't save refresh token")
 			return
 		}
 
 		type User struct {
-			ID        uuid.UUID `json:"id"`
-			CreatedAt time.Time `json:"created_at"`
-			UpdatedAt time.Time `json:"updated_at"`
-			Email     string    `json:"email"`
-			Token     string    `json:"token"`
+			ID           uuid.UUID `json:"id"`
+			CreatedAt    time.Time `json:"created_at"`
+			UpdatedAt    time.Time `json:"updated_at"`
+			Email        string    `json:"email"`
+			Token        string    `json:"token"`
+			RefreshToken string    `json:"refresh_token"`
 		}
 
 		respondWithJSON(w, http.StatusOK, User{
-			ID:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email,
-			Token:     token,
+			ID:           user.ID,
+			CreatedAt:    user.CreatedAt,
+			UpdatedAt:    user.UpdatedAt,
+			Email:        user.Email,
+			Token:        accessToken,
+			RefreshToken: refreshToken,
 		})
+	})
+
+	mux.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		refreshToken, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "Couldn't find token")
+			return
+		}
+
+		user, err := apiCfg.db.GetUserFromRefreshToken(ctx, refreshToken)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "Couldn't get user for refresh token")
+			return
+		}
+
+		accessToken, err := auth.MakeJWT(user.ID, apiCfg.jwtSecret, time.Hour)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Couldn't create access token")
+			return
+		}
+
+		type response struct {
+			Token string `json:"token"`
+		}
+
+		respondWithJSON(w, http.StatusOK, response{
+			Token: accessToken,
+		})
+	})
+
+	mux.HandleFunc("POST /api/revoke", func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+
+		refreshToken, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			respondWithError(w, http.StatusBadRequest, "Couldn't find token")
+			return
+		}
+
+		_, err = apiCfg.db.RevokeRefreshToken(ctx, refreshToken)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Couldn't revoke session")
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	mux.HandleFunc("POST /api/chirps", func(w http.ResponseWriter, r *http.Request) {
