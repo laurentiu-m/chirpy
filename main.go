@@ -22,6 +22,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	db             *database.Queries
 	platform       string
+	jwtSecret      string
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -64,10 +65,12 @@ func main() {
 	dbQueries := database.New(db)
 
 	platform := os.Getenv("PLATFORM")
+	jwtSecret := os.Getenv("SECRET")
 
 	apiCfg := apiConfig{
-		db:       dbQueries,
-		platform: platform,
+		db:        dbQueries,
+		platform:  platform,
+		jwtSecret: jwtSecret,
 	}
 
 	mux := http.NewServeMux()
@@ -170,8 +173,9 @@ func main() {
 		ctx := r.Context()
 
 		type parameters struct {
-			Password string `json:"password"`
-			Email    string `json:"email"`
+			Password         string `json:"password"`
+			Email            string `json:"email"`
+			ExpiresInSeconds int    `json:"expires_in_seconds"`
 		}
 
 		decoder := json.NewDecoder(r.Body)
@@ -183,20 +187,35 @@ func main() {
 			return
 		}
 
+		expTime := params.ExpiresInSeconds
+
+		if expTime <= 0 || expTime > 3600 {
+			expTime = 3600
+		}
+
 		user, err := apiCfg.db.GetUser(ctx, params.Email)
 		if err != nil {
 			log.Printf("Error getting the user by email: %s", err)
 			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
 		}
 
 		passwordMatch, err := auth.CheckPasswordHash(params.Password, user.HashedPassword)
 		if err != nil {
 			log.Printf("Error hashing the password: %s", err)
 			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
 		}
 
 		if !passwordMatch {
 			respondWithError(w, http.StatusUnauthorized, "Incorrect email or password")
+			return
+		}
+
+		token, err := auth.MakeJWT(user.ID, apiCfg.jwtSecret, time.Duration(expTime)*time.Second)
+		if err != nil {
+			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
+			return
 		}
 
 		type User struct {
@@ -204,6 +223,7 @@ func main() {
 			CreatedAt time.Time `json:"created_at"`
 			UpdatedAt time.Time `json:"updated_at"`
 			Email     string    `json:"email"`
+			Token     string    `json:"token"`
 		}
 
 		respondWithJSON(w, http.StatusOK, User{
@@ -211,15 +231,27 @@ func main() {
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
 			Email:     user.Email,
+			Token:     token,
 		})
 	})
 
 	mux.HandleFunc("POST /api/chirps", func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
+		token, err := auth.GetBearerToken(r.Header)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "401 Unauthorized")
+			return
+		}
+
+		userID, err := auth.ValidateJWT(token, apiCfg.jwtSecret)
+		if err != nil {
+			respondWithError(w, http.StatusUnauthorized, "401 Unauthorized")
+			return
+		}
+
 		type parameters struct {
-			Body   string    `json:"body"`
-			UserId uuid.UUID `json:"user_id"`
+			Body string `json:"body"`
 		}
 
 		profane := map[string]bool{
@@ -230,7 +262,7 @@ func main() {
 
 		decoder := json.NewDecoder(r.Body)
 		params := parameters{}
-		err := decoder.Decode(&params)
+		err = decoder.Decode(&params)
 		if err != nil {
 			log.Printf("Error decoding parameters: %s", err)
 			respondWithError(w, http.StatusInternalServerError, "Something went wrong")
@@ -254,7 +286,7 @@ func main() {
 
 		chirp, err := apiCfg.db.CreateChirp(ctx, database.CreateChirpParams{
 			Body:   cleanedBody,
-			UserID: params.UserId,
+			UserID: userID,
 		})
 
 		type returnChirp struct {
